@@ -89,6 +89,9 @@
       fitLines(pg);
       restoreInputs(pg);
     });
+    if (document.fonts && document.fonts.status !== "loaded") {
+      document.fonts.ready.then(function () { if (rv) fitLines(stage); });
+    }
     var label = pages.length > 1 ? "Pages " + (pages[0] + 1) + "-" + (pages[1] + 1) : "Page " + (pages[0] + 1);
     document.getElementById("rvPageLabel").textContent = label + " of " + R.pages.length;
     document.getElementById("rvPageInput").value = pages[0] + 1;
@@ -249,6 +252,141 @@
     setTimeout(function () { window.print(); }, 50);
   }
 
+  // ---------- download an interactive PDF (bookmarks, links, answer bubbles) with the user's marks ----------
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      if (document.querySelector('script[src="' + src + '"]')) return resolve();
+      var s = document.createElement("script");
+      s.src = src; s.onload = resolve; s.onerror = function () { reject(new Error("Could not load " + src)); };
+      document.head.appendChild(s);
+    });
+  }
+  function fetchBytes(url) {
+    return fetch(url).then(function (r) { if (!r.ok) throw new Error(url); return r.arrayBuffer(); });
+  }
+  function rgbOf(css) {
+    var m = css.match(/[\d.]+/g) || [0, 0, 0];
+    return [m[0] / 255, m[1] / 255, m[2] / 255];
+  }
+  var HL_COLORS = { "u-yellow": "#ffe14d", "u-green": "#9be7a8", "u-pink": "#ffb3d1" };
+  function hexRgb(h) {
+    return [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
+  }
+
+  var busy = false;
+  function downloadPdf() {
+    if (busy) return;
+    busy = true;
+    var btn = document.getElementById("rvDownload");
+    if (btn) { btn.disabled = true; btn.textContent = "Preparing..."; }
+    var done = function () { busy = false; if (btn) { btn.disabled = false; btn.textContent = "Download PDF"; } };
+
+    var marked = [];
+    R.pages.forEach(function (_, n) { var v = store("p" + n); if (v && v.indexOf("u-mark") >= 0) marked.push(n); });
+    var inputs = store("inputs") || {};
+    var area = null;
+
+    Promise.all([loadScript("lib/pdf-lib.min.js"), loadScript("lib/fontkit.umd.min.js")])
+      .then(function () {
+        return Promise.all([fetchBytes("reviewer.pdf"),
+          marked.length ? fetchBytes("fonts/inter-regular-pdf.ttf") : null,
+          marked.length ? fetchBytes("fonts/inter-bold-pdf.ttf") : null,
+          document.fonts ? document.fonts.ready : null]);
+      })
+      .then(function (res) {
+        var P = window.PDFLib;
+        return P.PDFDocument.load(res[0]).then(function (pdf) {
+          pdf.registerFontkit(window.fontkit);
+          var fontsP = marked.length
+            ? Promise.all([pdf.embedFont(res[1], { subset: true }), pdf.embedFont(res[2], { subset: true })])
+            : Promise.resolve([]);
+          return fontsP.then(function (fonts) {
+            if (marked.length) {
+              area = document.createElement("form");
+              area.className = "rv-measure";
+              marked.forEach(function (n) { area.appendChild(buildPage(n)); });
+              document.body.appendChild(area);
+              fitLines(area);
+            }
+            marked.forEach(function (n, k) {
+              var el = area.children[k], page = pdf.getPage(n), H = page.getHeight();
+              var pr = el.getBoundingClientRect();
+              var textNodes = function (root) {
+                var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null), t, out = [];
+                while ((t = w.nextNode())) if (t.data.length) out.push(t);
+                return out;
+              };
+              // draw a text node again at its exact position (same font, size, colour and line squeeze)
+              var drawNode = function (t, outline) {
+                var cs = getComputedStyle(t.parentNode);
+                var size = parseFloat(cs.fontSize) / PT;
+                var font = parseInt(cs.fontWeight, 10) >= 600 ? fonts[1] : fonts[0];
+                var col = rgbOf(cs.color);
+                var probe = document.createElement("span");
+                probe.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline;";
+                t.parentNode.insertBefore(probe, t);
+                var pb = probe.getBoundingClientRect();
+                probe.parentNode.removeChild(probe);
+                var ln = t.parentNode.closest(".ln");
+                var mtx = ln ? getComputedStyle(ln).transform : "none";
+                var k = mtx && mtx !== "none" ? parseFloat(mtx.split("(")[1]) : 1;
+                var x = (pb.left - pr.left) / PT, base = (pb.top - pr.top) / PT;
+                var ops = [P.pushGraphicsState(), P.setCharacterSqueeze(k * 100)];
+                if (outline) ops.push(P.setTextRenderingMode(P.TextRenderingMode.Outline), P.setLineWidth(size * 0.045),
+                  P.setStrokingRgbColor(col[0], col[1], col[2]));
+                page.pushOperators.apply(page, ops);
+                try {
+                  page.drawText(t.data, { x: x, y: H - base, size: size, font: font, color: P.rgb(col[0], col[1], col[2]) });
+                } catch (e) { /* skip characters the font cannot draw */ }
+                page.pushOperators(P.popGraphicsState());
+              };
+              // highlights: solid colour behind the words, then the words drawn again on top
+              el.querySelectorAll("mark.u-hl").forEach(function (m) {
+                var key = ["u-yellow", "u-green", "u-pink"].filter(function (c) { return m.classList.contains(c); })[0] || "u-yellow";
+                var c = hexRgb(HL_COLORS[key]);
+                Array.prototype.forEach.call(m.getClientRects(), function (r) {
+                  var x = (r.left - pr.left) / PT, y = (r.top - pr.top) / PT;
+                  page.drawRectangle({ x: x, y: H - y - r.height / PT, width: r.width / PT, height: r.height / PT,
+                    color: P.rgb(c[0], c[1], c[2]) });
+                });
+                textNodes(m).forEach(function (t) { drawNode(t, false); });
+              });
+              // bold: a thin outline over the same glyphs, like on screen
+              el.querySelectorAll(".u-b").forEach(function (b) {
+                textNodes(b).forEach(function (t) { drawNode(t, true); });
+              });
+            });
+            var form = pdf.getForm();
+            Object.keys(inputs).forEach(function (name) {
+              try {
+                var f = form.getField(name);
+                if (f instanceof P.PDFRadioGroup && inputs[name]) f.select(String(inputs[name]));
+                else if (f instanceof P.PDFCheckBox && inputs[name]) f.check();
+              } catch (e) { /* field not found */ }
+            });
+            return pdf.save({ updateFieldAppearances: false });
+          });
+        });
+      })
+      .then(function (bytes) {
+        var blob = new Blob([bytes], { type: "application/pdf" });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url; a.download = "AWS-CLF-C02-Reviewer.pdf";
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+        flash("PDF downloaded.");
+      })
+      .catch(function (err) {
+        console.warn(err);
+        if (location.protocol === "file:") {
+          flash("Download needs the hosted site. Opening the plain PDF instead.");
+          window.open("reviewer.pdf", "_blank");
+        } else flash("Could not create the PDF. Please try again.");
+      })
+      .then(function () { if (area) area.remove(); done(); });
+  }
+
   // ---------- events ----------
   function onSelection() {
     if (!rv) return;
@@ -310,7 +448,8 @@
       '<div class="rv-group"><button class="btn" id="rvZoomOut" title="Zoom out">-</button>' +
       '<button class="btn" id="rvZoomIn" title="Zoom in">+</button>' +
       '<button class="btn" id="rvReset">Clear page marks</button>' +
-      '<button class="btn primary" id="rvPrint">Print / Save PDF</button></div></div>' +
+      '<button class="btn primary" id="rvDownload">Download PDF</button>' +
+      '<button class="btn" id="rvPrint">Print</button></div></div>' +
       '<form class="rv-stage" id="rvStage" onsubmit="return false"></form>' +
       '<div class="rv-bottom"><button class="btn" id="rvPrev2">Previous</button><button class="btn dark" id="rvNext2">Next</button>' +
       '<button class="btn ghost small" id="rvResetAll">Clear all my marks</button></div>' +
@@ -328,6 +467,7 @@
     document.getElementById("rvReset").onclick = function () { resetPages(false); };
     document.getElementById("rvResetAll").onclick = function () { resetPages(true); };
     document.getElementById("rvPrint").onclick = printAll;
+    document.getElementById("rvDownload").onclick = downloadPdf;
     document.querySelectorAll(".rv-tool").forEach(function (b) {
       // keep the text selection when pressing a tool button
       b.addEventListener("mousedown", function (e) { e.preventDefault(); });

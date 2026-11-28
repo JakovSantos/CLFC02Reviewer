@@ -264,12 +264,20 @@ main.wide { max-width: none; padding-left: 12px; padding-right: 12px; }
 .sw-green { background: #9be7a8; }
 .sw-pink { background: #ffb3d1; }
 
-.rv-stage { display: flex; justify-content: center; gap: 8px; perspective: 2200px; margin: 0; }
+.rv-stage { display: flex; justify-content: center; margin: 0; }
 .rv-frame { position: relative; overflow: hidden; background: #fff; box-shadow: 0 2px 14px rgba(20, 30, 50, 0.16); border-radius: 2px; flex: none; }
-.turn-next { animation: turnNext 0.45s ease-out; transform-origin: left center; }
-.turn-prev { animation: turnPrev 0.45s ease-out; transform-origin: right center; }
-@keyframes turnNext { from { transform: rotateY(-70deg); opacity: 0.3; } to { transform: rotateY(0); opacity: 1; } }
-@keyframes turnPrev { from { transform: rotateY(70deg); opacity: 0.3; } to { transform: rotateY(0); opacity: 1; } }
+.rv-book { position: relative; perspective: 2400px; flex: none; }
+.rv-book > .rv-frame { position: absolute; top: 0; left: 0; }
+.flip-leaf { z-index: 2; transform-origin: left center; backface-visibility: hidden; will-change: transform; }
+.flip-leaf::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(to left, rgba(0,0,0,0.22), rgba(0,0,0,0) 60%); opacity: 0; }
+.flip-out { animation: flipOut 0.65s cubic-bezier(0.4, 0.1, 0.3, 1) forwards; }
+.flip-out::after { animation: shadeIn 0.65s ease forwards; }
+.flip-in { animation: flipIn 0.65s cubic-bezier(0.4, 0.1, 0.3, 1) forwards; }
+.flip-in::after { animation: shadeOut 0.65s ease forwards; }
+@keyframes flipOut { 0% { transform: rotateY(0deg); } 100% { transform: rotateY(-115deg); } }
+@keyframes flipIn { 0% { transform: rotateY(-115deg); } 100% { transform: rotateY(0deg); } }
+@keyframes shadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes shadeOut { from { opacity: 1; } to { opacity: 0; } }
 
 .rv-bottom { display: flex; justify-content: center; gap: 10px; margin: 16px 0; flex-wrap: wrap; }
 .rv-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--navy); color: #fff; padding: 9px 16px; border-radius: 8px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 60; }
@@ -324,4 +332,6 @@ main.wide { max-width: none; padding-left: 12px; padding-right: 12px; }
   .rv-toolbar { gap: 6px; padding: 6px; position: static; }
   .rv-select { max-width: 150px; }
   .rv-label { min-width: 0; }
+  .rv-files { width: 100%; }
+  .rv-files .btn { flex: 1; }
 }

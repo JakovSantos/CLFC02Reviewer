@@ -53,52 +53,77 @@
   }
 
   // ---------- layout ----------
-  function isSpread() { return window.innerWidth >= 1100; }
-  function visiblePages() {
-    if (rv.spread) {
-      var start = rv.i - (rv.i % 2);
-      return start + 1 < R.pages.length ? [start, start + 1] : [start];
-    }
-    return [rv.i];
-  }
+  function isSpread() { return false; } // one page at a time on every screen size
+  function visiblePages() { return [rv.i]; }
 
   function scale() {
     var avail = Math.min(window.innerWidth, document.documentElement.clientWidth) - 24;
-    var need = rv.spread ? PAGE_W * 2 + 8 : PAGE_W;
-    var s = Math.min(avail / need, rv.spread ? 1.15 : 1.6);
-    return s * rv.zoom;
+    return (Math.min(avail, 880) / PAGE_W) * rv.zoom;
   }
 
+  function makeFrame(n, s) {
+    var frame = document.createElement("div");
+    frame.className = "rv-frame";
+    frame.style.width = PAGE_W * s + "px";
+    frame.style.height = PAGE_H * s + "px";
+    var pg = buildPage(n);
+    pg.style.transform = "scale(" + s + ")";
+    frame.appendChild(pg);
+    return frame;
+  }
+
+  var flipTimer = null;
   function render(direction) {
     var stage = document.getElementById("rvStage");
     if (!stage) return;
-    rv.spread = isSpread();
-    var s = scale();
+    rv.spread = false;
+    var s = scale(), n = rv.i;
+    var oldFrame = stage.querySelector(".rv-book > .rv-frame.current");
+    clearTimeout(flipTimer);
     stage.innerHTML = "";
-    var pages = visiblePages();
-    pages.forEach(function (n, idx) {
-      var frame = document.createElement("div");
-      frame.className = "rv-frame";
-      frame.style.width = PAGE_W * s + "px";
-      frame.style.height = PAGE_H * s + "px";
-      var pg = buildPage(n);
-      pg.style.transform = "scale(" + s + ")";
-      frame.appendChild(pg);
-      if (direction) frame.classList.add(direction === "next" ? "turn-next" : "turn-prev");
-      stage.appendChild(frame);
-      fitLines(pg);
-      restoreInputs(pg);
-    });
+
+    var book = document.createElement("div");
+    book.className = "rv-book";
+    book.style.width = PAGE_W * s + "px";
+    book.style.height = PAGE_H * s + "px";
+    stage.appendChild(book);
+
+    var frame = makeFrame(n, s);
+    frame.classList.add("current");
+    var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    if (direction && oldFrame && !reduce) {
+      oldFrame.classList.remove("current");
+      if (direction === "next") {
+        // the old page lifts and turns away to the left, revealing the new page beneath it
+        book.appendChild(frame);
+        oldFrame.classList.add("flip-leaf", "flip-out");
+        book.appendChild(oldFrame);
+      } else {
+        // the previous page turns back in from the left, on top of the old page
+        book.appendChild(oldFrame);
+        frame.classList.add("flip-leaf", "flip-in");
+        book.appendChild(frame);
+      }
+      flipTimer = setTimeout(function () {
+        if (oldFrame.parentNode) oldFrame.parentNode.removeChild(oldFrame);
+        frame.classList.remove("flip-leaf", "flip-in");
+      }, 700);
+    } else {
+      book.appendChild(frame);
+    }
+    var pg = frame.querySelector(".rv-page");
+    fitLines(pg);
+    restoreInputs(pg);
     if (document.fonts && document.fonts.status !== "loaded") {
       document.fonts.ready.then(function () { if (rv) fitLines(stage); });
     }
-    var label = pages.length > 1 ? "Pages " + (pages[0] + 1) + "-" + (pages[1] + 1) : "Page " + (pages[0] + 1);
-    document.getElementById("rvPageLabel").textContent = label + " of " + R.pages.length;
-    document.getElementById("rvPageInput").value = pages[0] + 1;
-    document.getElementById("rvPrev").disabled = pages[0] === 0;
-    document.getElementById("rvNext").disabled = pages[pages.length - 1] >= R.pages.length - 1;
+    document.getElementById("rvPageLabel").textContent = "Page " + (n + 1) + " of " + R.pages.length;
+    document.getElementById("rvPageInput").value = n + 1;
+    document.getElementById("rvPrev").disabled = n === 0;
+    document.getElementById("rvNext").disabled = n >= R.pages.length - 1;
     var tocSel = document.getElementById("rvToc"), best = 0;
-    R.toc.forEach(function (t, k) { if (t.page <= pages[pages.length - 1]) best = k; });
+    R.toc.forEach(function (t, k) { if (t.page <= n) best = k; });
     tocSel.value = String(best);
     store("last", rv.i);
   }
@@ -123,7 +148,7 @@
   function step(dir) {
     var pages = visiblePages();
     if (dir > 0) go(pages[pages.length - 1] + 1);
-    else go(pages[0] - (rv.spread ? 2 : 1));
+    else go(pages[0] - 1);
   }
 
   // ---------- highlighting ----------
@@ -279,7 +304,7 @@
     busy = true;
     var btn = document.getElementById("rvDownload");
     if (btn) { btn.disabled = true; btn.textContent = "Preparing..."; }
-    var done = function () { busy = false; if (btn) { btn.disabled = false; btn.textContent = "Download PDF"; } };
+    var done = function () { busy = false; if (btn) { btn.disabled = false; btn.textContent = "Download PDF (38 pages)"; } };
 
     var marked = [];
     R.pages.forEach(function (_, n) { var v = store("p" + n); if (v && v.indexOf("u-mark") >= 0) marked.push(n); });
@@ -447,8 +472,8 @@
       '<button class="btn rv-tool" id="rvClear" title="Remove marks from selected text">Clear selection</button></div>' +
       '<div class="rv-group"><button class="btn" id="rvZoomOut" title="Zoom out">-</button>' +
       '<button class="btn" id="rvZoomIn" title="Zoom in">+</button>' +
-      '<button class="btn" id="rvReset">Clear page marks</button>' +
-      '<button class="btn primary" id="rvDownload">Download PDF</button>' +
+      '<button class="btn" id="rvReset">Clear page marks</button></div>' +
+      '<div class="rv-group rv-files"><button class="btn primary" id="rvDownload" title="Download all 38 pages as an interactive PDF">Download PDF (38 pages)</button>' +
       '<button class="btn" id="rvPrint">Print</button></div></div>' +
       '<form class="rv-stage" id="rvStage" onsubmit="return false"></form>' +
       '<div class="rv-bottom"><button class="btn" id="rvPrev2">Previous</button><button class="btn dark" id="rvNext2">Next</button>' +
